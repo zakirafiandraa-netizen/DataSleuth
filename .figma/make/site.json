@@ -1,0 +1,10 @@
+{
+  "description": "Profile, assess, analyze, and preprocess datasets with clear quality insights and exportable results for data scientists and machine learning developers.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
