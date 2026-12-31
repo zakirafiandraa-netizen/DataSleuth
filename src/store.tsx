@@ -28,6 +28,7 @@ export interface ActiveDataset {
   name: string
   rows: Row[]
   cols: string[]
+  analysis?: Record<string, string>
 }
 
 const SAMPLE_DATASET: DatasetEntry = {

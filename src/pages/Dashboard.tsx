@@ -2,60 +2,237 @@ import { useRef, useState } from 'react'
 import { Database, Rows3, AlertTriangle, CheckCheck, Upload, FileSpreadsheet, ShieldCheck, Wand2, Download, BarChart3, ArrowRight } from 'lucide-react'
 import { Badge, Button, Card, Modal, PageHeader, Table, statusTone, Bar } from '../components/ui'
 import { useApp } from '../store'
-import { duplicates, inconsistent, outlierCount, profile, totalMissing } from '../data/engine'
+import {
+  duplicates,
+  inconsistent,
+  outlierCount,
+  profile,
+  totalMissing,
+  type Row,
+} from '../data/engine'
 import { PageSkeleton, Stat, useLoading } from './shared'
+import Papa from 'papaparse';
 
 const ICONS: Record<string, typeof Upload> = { upload: Upload, shield: ShieldCheck, wand: Wand2, download: Download, chart: BarChart3 }
 
+function parseCsvFile(file: File): Promise<{ rows: Row[]; cols: string[] }> {
+  return new Promise((resolve, reject) => {
+    Papa.parse(file, {
+      header: true,
+      skipEmptyLines: 'greedy',
+      dynamicTyping: (field) => {
+        const name = String(field).toLowerCase().replace(/[^a-z0-9]/g, '')
+
+        // Preserve identifiers that may contain leading zeros.
+        return !/(id|code|zip|postal|phone|account)$/.test(name)
+      },
+      complete: (results) => {
+        const cols = results.meta.fields ?? []
+
+        if (!cols.length) {
+          reject(new Error('No column headers were found in this CSV.'))
+          return
+        }
+
+        const rows: Row[] = results.data
+          .map((record) => {
+            const source = record as Record<string, unknown>
+            const row: Row = {}
+
+            for (const col of cols) {
+              const value = source[col]
+
+              if (value === null || value === undefined || value === '') {
+                row[col] = null
+              } else if (
+                typeof value === 'number' &&
+                Number.isFinite(value)
+              ) {
+                row[col] = value
+              } else {
+                row[col] = String(value)
+              }
+            }
+
+            return row
+          })
+          .filter((row) => cols.some((col) => row[col] !== null))
+
+        if (!rows.length) {
+          reject(new Error('The CSV does not contain any data rows.'))
+          return
+        }
+
+        resolve({ rows, cols })
+      },
+      error: (error) => reject(error),
+    })
+  })
+}
+
 export function UploadModal() {
-  const { upload, setUpload, notify, go, addDataset } = useApp()
-  const [file, setFile] = useState('')
-  const [fileSize, setFileSize] = useState('')
-  const [prog, setProg] = useState(0)
+  const {
+    upload,
+    setUpload,
+    notify,
+    go,
+    addDataset,
+    setActiveDataset,
+  } = useApp()
+
+  const [file, setFile] = useState<File | null>(null)
   const [busy, setBusy] = useState(false)
   const input = useRef<HTMLInputElement>(null)
-  const close = () => { setUpload(false); setFile(''); setFileSize(''); setProg(0); setBusy(false) }
-  const start = () => {
-    setBusy(true)
-    let p = 0
-    const t = setInterval(() => {
-      p += 12 + Math.random() * 14
-      setProg(Math.min(100, p))
-      if (p >= 100) {
-        clearInterval(t)
-        setTimeout(() => {
-          const name = file || 'telco_churn_sample.csv'
-          if (file) {
-            addDataset({
-              name,
-              rows: 0,
-              cols: 0,
-              missing: 0,
-              status: 'Good',
-              updated: 'Just now',
-              size: fileSize || '—',
-            })
-          }
-          close()
-          notify('Dataset uploaded', `${name} was added to your workspace.`)
-          go('Data Profiling')
-        }, 350)
-      }
-    }, 180)
+
+  const close = () => {
+    if (busy) return
+
+    setUpload(false)
+    setFile(null)
+
+    if (input.current) {
+      input.current.value = ''
+    }
   }
+
+  const start = async () => {
+    if (!file || busy) return
+
+    setBusy(true)
+
+    try {
+      // 1. Parse the CSV in the browser.
+      const { rows, cols } = await parseCsvFile(file)
+
+      // 2. Send the parsed dataset to the Python backend.
+      const response = await fetch('http://127.0.0.1:8000/analyze', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ rows, cols }),
+      })
+
+      const analysis = await response.json()
+
+      if (!response.ok) {
+        throw new Error(
+          analysis.detail || 'The backend could not analyze this dataset.'
+        )
+      }
+
+      // 3. Count actual missing values.
+      const missing = rows.reduce(
+        (total, row) =>
+          total + cols.filter((col) => row[col] === null).length,
+        0
+      )
+
+      // 4. Store the dataset and its diagnosis.
+      setActiveDataset({
+        name: file.name,
+        rows,
+        cols,
+        analysis,
+      })
+
+      // 5. Add it to the dataset list.
+      addDataset({
+        name: file.name,
+        rows: rows.length,
+        cols: cols.length,
+        missing,
+        status: missing > 0 ? 'Needs attention' : 'Good',
+        updated: 'Just now',
+        size:
+          file.size < 1024
+            ? `${file.size} B`
+            : file.size < 1024 * 1024
+              ? `${(file.size / 1024).toFixed(1)} KB`
+              : `${(file.size / (1024 * 1024)).toFixed(1)} MB`,
+      })
+
+      setUpload(false)
+      setFile(null)
+
+      if (input.current) {
+        input.current.value = ''
+      }
+
+      notify(
+        'Dataset analyzed',
+        `${file.name} — ${rows.length.toLocaleString()} rows and ${cols.length} columns.`
+      )
+
+      go('Data Profiling')
+    } catch (error) {
+      notify(
+        'Upload failed',
+        error instanceof Error ? error.message : 'An unexpected error occurred.',
+        'error'
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
-    <Modal open={upload} onClose={close} title="Upload dataset" footer={<><Button onClick={close}>Cancel</Button><Button variant="primary" disabled={busy} onClick={start}>{busy ? 'Uploading…' : 'Upload & profile'}</Button></>}>
-      <input ref={input} type="file" hidden accept=".csv,.json,.parquet,.xlsx" onChange={(e) => {
-        const f = e.target.files?.[0]
-        setFile(f?.name ?? '')
-        setFileSize(f ? (f.size < 1024 ? `${f.size} B` : f.size < 1024 * 1024 ? `${(f.size / 1024).toFixed(1)} KB` : `${(f.size / (1024 * 1024)).toFixed(1)} MB`) : '')
-      }} />
-      <button onClick={() => input.current?.click()} className="w-full rounded-lg border-2 border-dashed border-line hover:border-primary hover:bg-primary-50/40 transition-colors py-8 flex flex-col items-center gap-2 cursor-pointer">
-        <div className="size-10 rounded-full bg-primary-50 text-primary flex items-center justify-center"><FileSpreadsheet size={20} /></div>
-        <div className="text-[13px] font-medium">{file || 'Click to choose a file or drag it here'}</div>
-        <div className="text-xs text-muted">CSV, JSON, Parquet or XLSX up to 500 MB. Leave empty to use the sample.</div>
+    <Modal
+      open={upload}
+      onClose={close}
+      title="Upload dataset"
+      footer={
+        <>
+          <Button onClick={close} disabled={busy}>
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            disabled={!file || busy}
+            onClick={start}
+          >
+            {busy ? 'Analyzing…' : 'Upload & analyze'}
+          </Button>
+        </>
+      }
+    >
+      <input
+        ref={input}
+        type="file"
+        hidden
+        accept=".csv,text/csv"
+        onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+      />
+
+      <button
+        onClick={() => input.current?.click()}
+        disabled={busy}
+        className="w-full rounded-lg border-2 border-dashed border-line hover:border-primary hover:bg-primary-50/40 transition-colors py-8 flex flex-col items-center gap-2 cursor-pointer disabled:opacity-50"
+      >
+        <div className="size-10 rounded-full bg-primary-50 text-primary flex items-center justify-center">
+          <FileSpreadsheet size={20} />
+        </div>
+
+        <div className="text-[13px] font-medium">
+          {file?.name || 'Click to choose a CSV file'}
+        </div>
+
+        <div className="text-xs text-muted">
+          CSV files supported for now.
+        </div>
+
+        {file && (
+          <div className="text-xs text-muted">
+            {(file.size / 1024).toFixed(1)} KB
+          </div>
+        )}
       </button>
-      {busy && <div className="mt-4"><div className="flex justify-between text-xs text-muted mb-1"><span>{prog < 60 ? 'Uploading…' : prog < 100 ? 'Inferring schema…' : 'Done'}</span><span>{Math.round(prog)}%</span></div><Bar value={prog} /></div>}
+
+      {busy && (
+        <p className="mt-4 text-xs text-muted">
+          Parsing your dataset and running the Python analysis…
+        </p>
+      )}
     </Modal>
   )
 }

@@ -19,7 +19,7 @@ def analyze_missing(df: pd.DataFrame):
         marker_counts = {}
         
         if series.dtype == "object" or pd.api.types.is_string_dtype(series):
-            normalized = series.astype("string").str.strip().string.upper()
+            normalized = series.astype("string").str.strip().str.upper()
 
             for marker in MISSING_MARKERS:
                 count = int((normalized == marker).sum())
