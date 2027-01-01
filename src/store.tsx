@@ -24,11 +24,38 @@ export interface ExportEntry {
   by: string
 }
 
+export interface AnalysisResult {
+  rows: number
+  columns: number
+  profile: {
+    total_rows: number
+    total_columns: number
+    columns: Record<string, {
+      data_type: string
+      missing: number
+      missing_percentage: number
+      unique_values: number
+    }>
+    numeric_statistics: Record<string, Record<string, number>>
+  }
+  missing: any
+  duplicates: any
+  outliers: any[]
+  data_types: {
+    column: string
+    stored_type: string
+    numeric_as_text: boolean
+    unique_values: number
+    constant: boolean
+  }[]
+  categories: any[]
+}
+
 export interface ActiveDataset {
   name: string
   rows: Row[]
   cols: string[]
-  analysis?: Record<string, string>
+  analysis?: AnalysisResult
 }
 
 const SAMPLE_DATASET: DatasetEntry = {

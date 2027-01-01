@@ -7,15 +7,47 @@ import { profile, totalMissing, duplicates, toCSV, download, isNum } from '../da
 import { PageSkeleton, useLoading } from './shared'
 
 export default function Profiling() {
-  const { rows, cols, go, notify } = useApp()
+  const { rows, cols, go, notify, activeDataset } = useApp()
+  const analysis = activeDataset.analysis
   const loading = useLoading()
   const [tab, setTab] = useState('Data preview')
   const [sort, setSort] = useState<{ c: string; dir: 1 | -1 } | null>(null)
   const [sel, setSel] = useState<[number, number] | null>(null)
   const [page, setPage] = useState(0)
   const [size, setSize] = useState('25')
-  const info = useMemo(() => profile(rows, cols), [rows, cols])
-  const miss = totalMissing(rows, cols)
+  const info = useMemo(() => {
+    const localInfo = profile(rows, cols)
+
+    return cols.map((name) => {
+      const backend = analysis?.profile?.columns?.[name]
+      const typeInfo = analysis?.data_types?.find(
+        (item) => item.column === name
+      )
+      const local = localInfo.find((item) => item.name === name)
+
+      return {
+        name,
+        dtype: backend?.data_type ?? local?.dtype ?? 'unknown',
+        stored: typeInfo?.stored_type ?? local?.stored ?? 'unknown',
+        missing: backend?.missing ?? local?.missing ?? 0,
+        unique: backend?.unique_values ?? local?.unique ?? 0,
+        mismatch: typeInfo?.numeric_as_text
+          ? 'Numeric values stored as text'
+          : local?.mismatch ?? '',
+        constant: typeInfo?.constant ?? local?.constant ?? false,
+        category: typeInfo?.numeric_as_text
+          ? 'Numeric-like text'
+          : local?.category ?? 'Unknown',
+      }
+    })
+  }, [rows, cols, analysis])
+
+  const miss = analysis
+    ? Object.values(analysis.profile.columns).reduce(
+      (total, column) => total + column.missing,
+      0
+    )
+    : totalMissing(rows, cols)
   const sorted = useMemo(() => {
     if (!sort) return rows
     return [...rows].sort((a, b) => {
@@ -35,7 +67,7 @@ export default function Profiling() {
         <div className="space-y-5 anim-in">
           <Card>
             <div className="grid grid-cols-6 gap-6">
-              {[['File', 'telco_churn_sample.csv'], ['Format', 'CSV · UTF-8'], ['Size', '38 KB'], ['Uploaded', '12 min ago'], ['Owner', 'Maya Chen'], ['Target', 'Churn (binary)']].map(([k, v]) => (
+              {[['File', activeDataset.name], ['Format', activeDataset.name.split('.').pop()?.toUpperCase() ?? 'Unknown'], ['Size', '—'], ['Uploaded', activeDataset.analysis ? 'Analyzed' : 'Built-in sample'], ['Rows', rows.length.toLocaleString()], ['Columns', cols.length.toLocaleString()],].map(([k, v]) => (
                 <div key={k}><div className="text-xs text-muted">{k}</div><div className="text-[13px] font-medium mt-0.5 truncate">{v}</div></div>
               ))}
             </div>
